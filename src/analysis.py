@@ -12,6 +12,12 @@ from sklearn.decomposition import PCA
 from sklearn.metrics.pairwise import manhattan_distances
 from scipy.spatial.distance import cdist
 import warnings
+from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor
+from sklearn.linear_model import LinearRegression, Ridge, Lasso
+from sklearn.svm import SVR
+from sklearn.model_selection import train_test_split, cross_val_score, GridSearchCV
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+import xgboost as xgb
 warnings.filterwarnings('ignore')
 
 # Set style
@@ -409,6 +415,7 @@ def extract_investors(investor_str):
 
     return [inv.strip() for inv in investors if inv.strip()]
 
+
 def run_complete_analysis():
     print("# Unicorn Companies Comprehensive Analysis")
 
@@ -417,36 +424,67 @@ def run_complete_analysis():
     print(f"Total valuation: ${df['Valuation ($B)'].sum():.1f}B")
     print(f"Average valuation: ${df['Valuation ($B)'].mean():.2f}B")
 
+    # ROI Analysis
     print("## ROI Leaders Analysis")
     roi_results = analyze_roi_leaders(df)
 
+    # Speed Analysis
     print("## Speed to Unicorn Analysis")
     speed_results = analyze_speed_to_unicorn(df)
 
+    # Geographic Analysis
     print("## Geographic Distribution Analysis")
     geo_results = analyze_geographic_distribution(df)
 
+    # Investor Analysis
     print("## Investor Impact Analysis")
     investor_results = analyze_investor_impact(df)
 
+    # Clustering Analysis - FIXED: Remove duplicate calls
     print("## Clustering Analysis")
-    optimal_k = 3  # Adjust based on results
+    optimal_k = 3
+
+    # Prepare data once
     X_scaled, X, financial_features = prepare_clustering_data(df)
-    k_range,wcss,X_scaled = test_different_k_values(X_scaled)
+
+    # Test K values and show plots
+    k_range, wcss, X_scaled = test_different_k_values(X_scaled)
     elbow_method(k_range, wcss)
     siluette_method(X_scaled)
-    cluster_summary, cluster_counts, df_clustered, cluster_labels = kmeans_algorithm(financial_features, X, X_scaled,optimal_k)
 
+    # K-Means clustering
+    cluster_summary, cluster_counts, df_clustered, cluster_labels = kmeans_algorithm(
+        financial_features, X, X_scaled, optimal_k
+    )
+
+    # PCA for visualization
     pca = PCA(n_components=2)
     X_pca = pca.fit_transform(X_scaled)
 
-    kmeans_visualisation(X_scaled, cluster_labels, df_clustered,X_pca,pca)
-    cluster_analysis(df_clustered,optimal_k)
-    k_labels,centroids =k_median_manual(X, X_pca, df_clustered, optimal_k, X_scaled)
-    compare_clustering_results(df_clustered, X_scaled, X_pca)
-    df_gmm, gmm_model, X_scaled_gmm = gaussian_mixture_financial_clusters(df)
-    #compare_all_clustering_methods(df)
+    # Visualizations
+    kmeans_visualisation(X_scaled, cluster_labels, df_clustered, X_pca, pca)
+    cluster_analysis(df_clustered, optimal_k)
 
+    # K-Median (run only once)
+    k_labels, centroids = k_median_manual(X, X_pca, df_clustered, optimal_k, X_scaled)
+    compare_clustering_results(df_clustered, X_scaled, X_pca)
+
+    # GMM clustering (run only once)
+    df_gmm, gmm_model, X_scaled_gmm = gaussian_mixture_financial_clusters(df)
+
+    # Valuation Prediction (run only once)
+    print("## Valuation Prediction Analysis")
+    prediction_results, best_model, final_predictions = predict_company_valuation(df)
+
+    return {
+        'roi_results': roi_results,
+        'speed_results': speed_results,
+        'geo_results': geo_results,
+        'investor_results': investor_results,
+        'prediction_results': prediction_results,
+        'best_model': best_model,
+        'final_predictions': final_predictions
+    }
 def prepare_clustering_data(df):
     financial_features = ['Valuation ($B)', 'Funding ($B)', 'ROI', 'Speed to Unicorn (years)']
     X = df[financial_features].copy()
@@ -921,8 +959,7 @@ def visualize_gmm_results(df_gmm, X_scaled, features):
 
     # 1. PCA visualization with clusters
     plt.subplot(1, 3, 1)
-    scatter = plt.scatter(X_pca[:, 0], X_pca[:, 1], c=df_gmm['GMM_Cluster'],
-                          cmap='Set2', alpha=0.7, s=50)
+    scatter = plt.scatter(X_pca[:, 0], X_pca[:, 1], c=df_gmm['GMM_Cluster'],cmap='Set2', alpha=0.7, s=50)
     plt.colorbar(scatter, label='Cluster')
     plt.xlabel(f'PCA 1 ({pca.explained_variance_ratio_[0]:.1%})')
     plt.ylabel(f'PCA 2 ({pca.explained_variance_ratio_[1]:.1%})')
@@ -1041,3 +1078,387 @@ def determine_financial_profile(valuation, funding, roi, speed):
         return "LEAN GROWTH - Lean growth"
     else:
         return "BALANCED PERFORMERS - Balanced performers"
+
+
+def predict_company_valuation(df):
+    """
+    Predict valuation of unicorn companies using multiple regression models
+    """
+    print("\n" + "=" * 80)
+    print("PREDVIĐANJE VREDNOSTI UNICORN KOMPANIJA - REGRESIONA ANALIZA")
+    print("=" * 80)
+
+    # Priprema podataka za model
+    df_model = df.copy()
+
+    # Feature engineering
+    df_model = create_features_for_prediction(df_model)
+
+    # Odabir feature-a za model (samo one koji postoje)
+    possible_features = [
+        'Funding ($B)', 'ROI', 'Speed to Unicorn (years)', 'Year Founded',
+        'Year Joined', 'Funding_to_Valuation_Ratio', 'Log_Funding',
+        'Industry_Encoded', 'Country_Encoded', 'Continent_Encoded',
+        'Company_Age', 'Years_as_Unicorn'
+    ]
+
+    # Odaberi samo feature-e koji postoje u DataFrame-u
+    feature_columns = [f for f in possible_features if f in df_model.columns]
+
+    # Target variable
+    target_column = 'Valuation ($B)'
+
+    # Proveri da li target kolona postoji
+    if target_column not in df_model.columns:
+        print("GREŠKA: Target kolona 'Valuation ($B)' ne postoji u datasetu!")
+        return {}, None, None
+
+    # Uklanjanje redova sa nedostajućim vrednostima
+    model_data = df_model[feature_columns + [target_column]].dropna()
+
+    if len(model_data) == 0:
+        print("GREŠKA: Nema podataka za model nakon uklanjanja NaN vrednosti!")
+        return {}, None, None
+
+    X = model_data[feature_columns]
+    y = model_data[target_column]
+
+    print(f"Podaci za model: {len(X)} kompanija")
+    print(f"Broj feature-a: {len(feature_columns)}")
+    print(f"Prosečna vrednost: ${y.mean():.2f}B")
+    print(f"Korišćeni feature-i: {', '.join(feature_columns)}")
+
+    # Podela na train i test set
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=42
+    )
+
+    # Definicija modela
+    models = {
+        'Linear Regression': LinearRegression(),
+        'Ridge Regression': Ridge(alpha=1.0),
+        'Lasso Regression': Lasso(alpha=0.1),
+        'Random Forest': RandomForestRegressor(n_estimators=100, random_state=42),
+        'Gradient Boosting': GradientBoostingRegressor(n_estimators=100, random_state=42),
+        'XGBoost': xgb.XGBRegressor(n_estimators=100, random_state=42),
+        'SVR': SVR(kernel='rbf', C=1.0)
+    }
+
+    # Evaluacija modela
+    results = {}
+    best_model = None
+    best_score = -np.inf
+
+    print("\nEVALUACIJA MODELA:")
+    print("-" * 60)
+    print(f"{'Model':<20} {'R² Score':<10} {'MAE':<10} {'RMSE':<10}")
+    print("-" * 60)
+
+    for name, model in models.items():
+        try:
+            # Treniranje modela
+            model.fit(X_train, y_train)
+
+            # Predikcije
+            y_pred = model.predict(X_test)
+
+            # Metrike
+            r2 = r2_score(y_test, y_pred)
+            mae = mean_absolute_error(y_test, y_pred)
+            rmse = np.sqrt(mean_squared_error(y_test, y_pred))
+
+            results[name] = {
+                'model': model,
+                'r2': r2,
+                'mae': mae,
+                'rmse': rmse,
+                'predictions': y_pred
+            }
+
+            print(f"{name:<20} {r2:<10.4f} ${mae:<9.2f}B ${rmse:<9.2f}B")
+
+            # Čuvanje najboljeg modela
+            if r2 > best_score:
+                best_score = r2
+                best_model = name
+        except Exception as e:
+            print(f"{name:<20} ERROR: {str(e)}")
+
+    if not results:
+        print("Nijedan model nije uspešno treniran!")
+        return {}, None, None
+
+    print("-" * 60)
+    print(f"NAJBOLJI MODEL: {best_model} (R² = {best_score:.4f})")
+
+    # Cross-validacija za najbolji model
+    best_model_instance = results[best_model]['model']
+    print(f"\nDETALJNA VALIDACIJA ZA {best_model}:")
+    cv_results = improved_cross_validation(X, y, best_model_instance, best_model)
+    #cv_scores = cross_val_score(best_model_instance, X, y, cv=5, scoring='r2')
+    #print(f"Cross-validation R²: {cv_scores.mean():.4f} (+/- {cv_scores.std() * 2:.4f})")
+
+    # Vizuelizacija rezultata
+    visualize_prediction_results(results, best_model, X_test, y_test)
+
+    # Analiza feature importance
+    if hasattr(best_model_instance, 'feature_importances_'):
+        analyze_feature_importance(best_model_instance, feature_columns, X)
+
+    # Predikcije za celu bazu podataka
+    final_predictions = make_final_predictions(df_model, best_model_instance, feature_columns, target_column)
+
+    return results, best_model_instance, final_predictions
+
+
+def improved_cross_validation(X, y, best_model, model_name):
+    """
+    Poboljšana cross-validacija sa više metrika
+    """
+    from sklearn.model_selection import cross_validate
+
+    scoring = {
+        'r2': 'r2',
+        'mae': 'neg_mean_absolute_error',
+        'rmse': 'neg_root_mean_squared_error'
+    }
+
+    cv_results = cross_validate(best_model, X, y, cv=5, scoring=scoring)
+
+    print(f"\nDETALJNA CROSS-VALIDACIJA ZA {model_name}:")
+    print(f"R²: {cv_results['test_r2'].mean():.4f} (+/- {cv_results['test_r2'].std() * 2:.4f})")
+    print(f"MAE: ${-cv_results['test_mae'].mean():.2f}B (+/- ${cv_results['test_mae'].std() * 2:.2f}B)")
+    print(f"RMSE: ${-cv_results['test_rmse'].mean():.2f}B (+/- ${cv_results['test_rmse'].std() * 2:.2f}B)")
+
+    return cv_results
+
+
+def create_features_for_prediction(df):
+    """
+    Kreiraj dodatne feature-e za bolju predikciju
+    """
+    df_featured = df.copy()
+
+    # Osnovni feature-i
+    df_featured['Funding_to_Valuation_Ratio'] = df_featured['Funding ($B)'] / df_featured['Valuation ($B)']
+    df_featured['Log_Funding'] = np.log1p(df_featured['Funding ($B)'])
+    df_featured['Log_Valuation'] = np.log1p(df_featured['Valuation ($B)'])
+
+    # Enkodiranje kategorijskih promenljivih
+    categorical_columns = ['Industry', 'Country', 'Continent']
+    for col in categorical_columns:
+        if col in df_featured.columns:
+            # Popuni nedostajuće vrednosti pre enkodiranja
+            df_featured[col] = df_featured[col].fillna('Unknown')
+            try:
+                le = LabelEncoder()
+                df_featured[f'{col}_Encoded'] = le.fit_transform(df_featured[col])
+            except Exception as e:
+                print(f"Greška pri enkodiranju {col}: {e}")
+                df_featured[f'{col}_Encoded'] = 0
+
+    # Vremenski feature-i - proveri da li kolone postoje
+    if 'Year Founded' in df_featured.columns:
+        df_featured['Year Founded'] = pd.to_numeric(df_featured['Year Founded'], errors='coerce')
+        df_featured['Company_Age'] = 2024 - df_featured['Year Founded']
+
+    if 'Year Joined' in df_featured.columns:
+        df_featured['Year Joined'] = pd.to_numeric(df_featured['Year Joined'], errors='coerce')
+        df_featured['Years_as_Unicorn'] = 2024 - df_featured['Year Joined']
+
+    # Zamena beskonačnih vrednosti i NaN vrednosti
+    df_featured = df_featured.replace([np.inf, -np.inf], np.nan)
+
+    # Popuni nedostajuće vrednosti za numeričke kolone
+    numeric_columns = df_featured.select_dtypes(include=[np.number]).columns
+    df_featured[numeric_columns] = df_featured[numeric_columns].fillna(0)
+
+    return df_featured
+
+
+def visualize_prediction_results(results, best_model_name, X_test, y_test):
+    """
+    Vizuelizacija rezultata predikcije
+    """
+    best_result = results[best_model_name]
+    y_pred = best_result['predictions']
+
+    plt.figure(figsize=(15, 5))
+
+    # 1. Stvarna vs Predviđena vrednost
+    plt.subplot(1, 3, 1)
+    plt.scatter(y_test, y_pred, alpha=0.6, color='blue')
+    plt.plot([y_test.min(), y_test.max()], [y_test.min(), y_test.max()], 'r--', lw=2)
+    plt.xlabel('Stvarna Vrednost ($B)')
+    plt.ylabel('Predviđena Vrednost ($B)')
+    plt.title(f'{best_model_name}\nStvarna vs Predviđena Vrednost')
+    plt.grid(True, alpha=0.3)
+
+    # Dodaj R² score na graf
+    r2 = best_result['r2']
+    plt.text(0.05, 0.95, f'R² = {r2:.4f}', transform=plt.gca().transAxes,
+             bbox=dict(boxstyle="round,pad=0.3", facecolor="white", alpha=0.8))
+
+    # 2. Reziduali
+    plt.subplot(1, 3, 2)
+    residuals = y_test - y_pred
+    plt.scatter(y_pred, residuals, alpha=0.6, color='green')
+    plt.axhline(y=0, color='red', linestyle='--')
+    plt.xlabel('Predviđena Vrednost ($B)')
+    plt.ylabel('Reziduali')
+    plt.title('Analiza Reziduala')
+    plt.grid(True, alpha=0.3)
+
+    # 3. Poređenje performansi modela
+    plt.subplot(1, 3, 3)
+    model_names = list(results.keys())
+    r2_scores = [results[name]['r2'] for name in model_names]
+
+    bars = plt.barh(model_names, r2_scores, color='skyblue')
+    plt.xlabel('R² Score')
+    plt.title('Poređenje Performansi Modela')
+    plt.xlim(0, 1)
+
+    # Dodaj vrednosti na bar plot
+    for bar, score in zip(bars, r2_scores):
+        plt.text(bar.get_width() + 0.01, bar.get_y() + bar.get_height() / 2,
+                 f'{score:.4f}', va='center', fontsize=9)
+
+    plt.tight_layout()
+    plt.show()
+
+    # Prikaz grešaka po modelima
+    print("\nDETALJNA ANALIZA GREŠAKA:")
+    print("-" * 70)
+    print(f"{'Model':<20} {'MAE ($B)':<12} {'RMSE ($B)':<12} {'R²':<10} {'Max Error ($B)':<15}")
+    print("-" * 70)
+
+    for name, result in results.items():
+        y_pred = result['predictions']
+        max_error = np.max(np.abs(y_test - y_pred))
+        print(f"{name:<20} ${result['mae']:<11.2f} ${result['rmse']:<11.2f} {result['r2']:<10.4f} ${max_error:<14.2f}")
+
+
+def analyze_feature_importance(model, feature_names, X):
+    """
+    Analiza značaja feature-a za tree-based modele
+    """
+    if hasattr(model, 'feature_importances_'):
+        print("\nANALIZA ZNAČAJA FEATURE-A:")
+        print("-" * 50)
+
+        importances = model.feature_importances_
+        indices = np.argsort(importances)[::-1]
+
+        # Prikaz top 10 najznačajnijih feature-a
+        print("Top 10 najznačajnijih feature-a:")
+        for i in range(min(10, len(feature_names))):
+            print(f"{i + 1:2d}. {feature_names[indices[i]]:<30} {importances[indices[i]]:.4f}")
+
+        # Vizuelizacija feature importance
+        plt.figure(figsize=(10, 6))
+        top_features = min(10, len(feature_names))
+        plt.barh(range(top_features), importances[indices[:top_features]][::-1])
+        plt.yticks(range(top_features), [feature_names[i] for i in indices[:top_features]][::-1])
+        plt.xlabel('Značaj Feature-a')
+        plt.title('10 Najznačajnijih Feature-a za Predikciju Vrednosti')
+        plt.tight_layout()
+        plt.show()
+
+
+def make_final_predictions(df, best_model, feature_columns, target_column):
+    """
+    Konačne predikcije za sve kompanije
+    """
+    # Priprema podataka
+    model_data = df[feature_columns + [target_column]].dropna()
+    X_full = model_data[feature_columns]
+    y_full = model_data[target_column]
+
+    # Ponovno treniranje na celom datasetu
+    best_model.fit(X_full, y_full)
+
+    # Predikcije za sve kompanije
+    final_predictions = best_model.predict(X_full)
+
+    # Kreiranje DataFrame sa rezultatima
+    results_df = df.loc[model_data.index].copy()
+    results_df['Predicted_Valuation ($B)'] = final_predictions
+    results_df['Prediction_Error ($B)'] = results_df['Valuation ($B)'] - results_df['Predicted_Valuation ($B)']
+    results_df['Prediction_Error_Pct'] = (results_df['Prediction_Error ($B)'] / results_df['Valuation ($B)']) * 100
+
+    # Analiza najboljih i najgorih predikcija
+    analyze_prediction_quality(results_df)
+
+    return results_df
+
+
+def analyze_prediction_quality(results_df):
+    """
+    Analiza kvaliteta predikcija
+    """
+    print("\n" + "=" * 80)
+    print("ANALIZA KVALITETA PREDIKCIJA")
+    print("=" * 80)
+
+    # Osnovne statistike greške
+    avg_error = results_df['Prediction_Error ($B)'].mean()
+    avg_abs_error = results_df['Prediction_Error ($B)'].abs().mean()
+    avg_pct_error = results_df['Prediction_Error_Pct'].abs().mean()
+
+    print(f"Prosečna greška: ${avg_error:.2f}B")
+    print(f"Prosečna apsolutna greška: ${avg_abs_error:.2f}B")
+    print(f"Prosečna procentualna greška: {avg_pct_error:.2f}%")
+
+    # Najtačnije predikcije (top 10) - ISPRAVLJENO
+    print("\nNAJTAČNIJE PREDIKCIJE (top 10):")
+    print("-" * 80)
+
+    # Kreiraj privremenu kolonu za apsolutnu vrednost greške
+    results_df_temp = results_df.copy()
+    results_df_temp['Abs_Prediction_Error_Pct'] = results_df_temp['Prediction_Error_Pct'].abs()
+    accurate_predictions = results_df_temp.nsmallest(10, 'Abs_Prediction_Error_Pct')[
+        ['Company', 'Industry', 'Valuation ($B)', 'Predicted_Valuation ($B)', 'Prediction_Error_Pct']
+    ]
+
+    for _, row in accurate_predictions.iterrows():
+        print(f"{row['Company']:<25} | Stvarno: ${row['Valuation ($B)']:.1f}B | "
+              f"Predviđeno: ${row['Predicted_Valuation ($B)']:.1f}B | "
+              f"Greška: {row['Prediction_Error_Pct']:.1f}%")
+
+    # Najveće greške (top 10) - ISPRAVLJENO
+    print("\nNAJVEĆE GREŠKE (top 10):")
+    print("-" * 80)
+
+    largest_errors = results_df_temp.nlargest(10, 'Abs_Prediction_Error_Pct')[
+        ['Company', 'Industry', 'Valuation ($B)', 'Predicted_Valuation ($B)', 'Prediction_Error_Pct']
+    ]
+
+    for _, row in largest_errors.iterrows():
+        print(f"{row['Company']:<25} | Stvarno: ${row['Valuation ($B)']:.1f}B | "
+              f"Predviđeno: ${row['Predicted_Valuation ($B)']:.1f}B | "
+              f"Greška: {row['Prediction_Error_Pct']:.1f}%")
+
+    # Očisti privremenu kolonu
+    del results_df_temp
+
+    # Vizuelizacija distribucije grešaka
+    plt.figure(figsize=(12, 4))
+
+    plt.subplot(1, 2, 1)
+    plt.hist(results_df['Prediction_Error_Pct'], bins=50, alpha=0.7, color='lightcoral', edgecolor='black')
+    plt.xlabel('Procentualna Greška Predikcije (%)')
+    plt.ylabel('Broj Kompanija')
+    plt.title('Distribucija Grešaka Predikcije')
+    plt.grid(True, alpha=0.3)
+
+    plt.subplot(1, 2, 2)
+    plt.scatter(results_df['Valuation ($B)'], results_df['Prediction_Error_Pct'], alpha=0.6)
+    plt.xlabel('Stvarna Vrednost ($B)')
+    plt.ylabel('Procentualna Greška (%)')
+    plt.title('Odnos Vrednosti i Greške Predikcije')
+    plt.axhline(y=0, color='red', linestyle='--', alpha=0.7)
+    plt.grid(True, alpha=0.3)
+
+    plt.tight_layout()
+    plt.show()
